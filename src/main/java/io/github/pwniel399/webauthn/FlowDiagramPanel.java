@@ -275,7 +275,14 @@ final class FlowDiagramPanel extends JPanel implements Scrollable {
 
         String ep = msg.endpointShort(70);
         String label = ep != null ? ep : (get ? "Submit assertion (endpoint unknown)" : "Submit registration (endpoint unknown)");
-        String data = "this message" + (msg.clientType != null ? "  ·  clientData.type=" + msg.clientType : "");
+        if (msg.echoedInResponse()) {
+            s.add(new Step(B, S, label, msg.endpointShort(36), "request belonging to this response", Style.OBSERVED));
+            s.add(new Step(S, B, "HTTP " + (msg.statusCode == null ? "" : msg.statusCode + " ") + "response returns " + (get ? "assertion" : "registration") + " data",
+                    "Response returns data", "this message  ·  decoded from " + (msg.bodyFormat == null ? "body" : msg.bodyFormat), Style.CURRENT));
+            return s;
+        }
+        String data = "this message" + (msg.clientType != null ? "  ·  clientData.type=" + msg.clientType : "")
+                + (msg.bodyFormat != null && !"JSON".equals(msg.bodyFormat) ? "  ·  " + msg.bodyFormat : "");
         s.add(new Step(B, S, label, msg.endpointShort(36), data, Style.CURRENT));
 
         if (msg.statusCode != null) {

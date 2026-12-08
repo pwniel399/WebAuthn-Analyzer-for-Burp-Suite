@@ -51,7 +51,7 @@ final class ProxyMarker implements ProxyRequestHandler, ProxyResponseHandler {
     public ProxyRequestReceivedAction handleRequestReceived(InterceptedRequest req) {
         if (!Settings.highlightProxy()) return ProxyRequestReceivedAction.continueWith(req);
         try {
-            byte[] body = Messages.jsonBytes(req.body());
+            byte[] body = Messages.webauthnBody(req.body());
             if (body == null) return ProxyRequestReceivedAction.continueWith(req);
             WebAuthnMessage m = WebAuthnParser.parse(body);
             if (m == null) return ProxyRequestReceivedAction.continueWith(req);
@@ -76,10 +76,11 @@ final class ProxyMarker implements ProxyRequestHandler, ProxyResponseHandler {
     public ProxyResponseReceivedAction handleResponseReceived(InterceptedResponse resp) {
         if (!Settings.highlightProxy()) return ProxyResponseReceivedAction.continueWith(resp);
         try {
-            byte[] body = Messages.jsonBytes(resp.body());
+            byte[] body = Messages.webauthnBody(resp.body());
             if (body == null) return ProxyResponseReceivedAction.continueWith(resp);
             WebAuthnMessage m = WebAuthnParser.parse(body);
             if (m == null) return ProxyResponseReceivedAction.continueWith(resp);
+            m.fromResponse = true;
             Annotations a = resp.annotations();
             apply(a, colorFor(m), noteFor(m));
             return ProxyResponseReceivedAction.continueWith(resp, a);
@@ -106,7 +107,7 @@ final class ProxyMarker implements ProxyRequestHandler, ProxyResponseHandler {
             boolean hit = false;
             try {
                 HttpRequest rq = e.finalRequest();
-                byte[] b = rq == null ? null : Messages.jsonBytes(rq.body());
+                byte[] b = rq == null ? null : Messages.webauthnBody(rq.body());
                 WebAuthnMessage m = b == null ? null : WebAuthnParser.parse(b);
                 if (m != null) {
                     apply(e.annotations(), colorFor(m), noteFor(m));
@@ -117,9 +118,10 @@ final class ProxyMarker implements ProxyRequestHandler, ProxyResponseHandler {
                     }
                 }
                 HttpResponse rs = e.originalResponse();
-                byte[] rb = rs == null ? null : Messages.jsonBytes(rs.body());
+                byte[] rb = rs == null ? null : Messages.webauthnBody(rs.body());
                 WebAuthnMessage o = rb == null ? null : WebAuthnParser.parse(rb);
                 if (o != null) {
+                    o.fromResponse = true;
                     apply(e.annotations(), colorFor(o), noteFor(o));
                     hit = true;
                 }
@@ -162,6 +164,10 @@ final class ProxyMarker implements ProxyRequestHandler, ProxyResponseHandler {
     }
 
     static String noteFor(WebAuthnMessage m) {
+        if (m.echoedInResponse()) {
+            return m.stage == WebAuthnMessage.Stage.REGISTRATION_SUBMISSION
+                    ? "WebAuthn: registration data in response" : "WebAuthn: assertion data in response";
+        }
         switch (m.stage) {
             case AUTHENTICATION_OPTIONS:    return "WebAuthn: assertion options";
             case REGISTRATION_OPTIONS:      return "WebAuthn: creation options";

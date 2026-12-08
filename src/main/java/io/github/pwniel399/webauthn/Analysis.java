@@ -44,7 +44,8 @@ final class Analysis {
             K_UP = "up", K_UV = "uv", K_BEBS = "bebs", K_AT = "at", K_RFU = "rfu", K_REPLAY = "replay", K_SIG = "sig",
             K_ATTSTMT = "attStmt", K_FMT = "fmt", K_CREDID = "credId", K_COUNTER = "counter", K_POLICY = "policy",
             K_DECODE = "decode", K_O_RPID = "oRpId", K_O_UV = "oUv", K_O_ALLOW = "oAllow", K_O_ATT = "oAtt",
-            K_O_ALGS = "oAlgs", K_O_SESSION = "oSession";
+            K_O_ALGS = "oAlgs", K_O_SESSION = "oSession", K_C_AAGUID = "cAaguid", K_C_DEVTYPE = "cDevType",
+            K_C_BACKUP = "cBackup", K_C_PARSEERR = "cParseErr";
 
     static final class Row {
         final String label;
@@ -180,6 +181,7 @@ final class Analysis {
         r.rows.add(new Row("Endpoint", nz(r.endpoint, "(unknown, pasted body)"), true));
         if (m.host != null) r.rows.add(new Row("Host", m.host, false));
         if (m.statusCode != null) r.rows.add(new Row("HTTP status (response)", String.valueOf(m.statusCode), false));
+        if (m.bodyFormat != null) r.rows.add(new Row("Body format", m.bodyFormat + (m.echoedInResponse() ? " (in server response)" : ""), m.echoedInResponse() || !"JSON".equals(m.bodyFormat)));
         r.rows.add(new Row("clientData.type", nz(m.clientType, "(not present)"), true));
         r.rows.add(new Row("Origin", nz(m.origin, "(not present)"), true));
         if (m.topOrigin != null) r.rows.add(new Row("topOrigin", m.topOrigin, false));
@@ -202,6 +204,13 @@ final class Analysis {
             r.rows.add(new Row("attestationObject", m.attestationObject.length() + " chars"
                     + (m.attFmt != null ? ", fmt=" + m.attFmt : ""), true));
         }
+        if (m.clientAaguid != null) r.rows.add(new Row("Client-reported aaguid", m.clientAaguid, false));
+        if (m.clientDeviceType != null) r.rows.add(new Row("Client-reported credentialDeviceType", m.clientDeviceType, false));
+        if (m.clientBackedUp != null) r.rows.add(new Row("Client-reported credentialBackedUp", m.clientBackedUp, false));
+        if (m.clientAttachment != null) r.rows.add(new Row("Client-reported authenticator attachment", m.clientAttachment, false));
+        if (m.clientTransports != null) r.rows.add(new Row("Client-reported transports", m.clientTransports, false));
+        if (m.clientExtResults != null) r.rows.add(new Row("clientExtensionResults", m.clientExtResults, false));
+        if (m.attestationParseError != null) r.rows.add(new Row("attestationParseError", m.attestationParseError, true));
 
         buildAuthRows(m, ctx, show, r);
 
@@ -219,6 +228,9 @@ final class Analysis {
             if (m.attStmtSummary != null) r.credRows.add(new Row("Attestation statement (attStmt)", m.attStmtSummary, true));
         }
         if (m.clientDataB64Length > 0) r.credRows.add(new Row("clientDataJSON (base64url)", m.clientDataB64Length + " chars", false));
+        if (m.clientExtResults != null) r.credRows.add(new Row("clientExtensionResults", m.clientExtResults, true));
+        if (m.clientTransports != null) r.credRows.add(new Row("Transports (client-reported)", m.clientTransports, true));
+        if (m.clientAttachment != null) r.credRows.add(new Row("Attachment (client-reported)", m.clientAttachment, true));
 
         // ---- checks
         if (m.clientType == null) {
@@ -267,6 +279,11 @@ final class Analysis {
                     same ? "The credential ID inside authenticatorData equals the id in the JSON."
                          : "The id field differs from the credential ID inside authenticatorData.",
                     same ? Status.OK : Status.MISMATCH, true);
+        }
+        clientMetadataChecks(m, r);
+        if (m.attestationParseError != null) {
+            add(r, K_C_PARSEERR, "attestationParseError (client-reported)", m.attestationParseError,
+                    "The page script reported an attestation parse error.", Status.NOTICE, true);
         }
         if (!get && m.attFmt != null) {
             add(r, K_FMT, "Attestation format", m.attFmt,
@@ -520,6 +537,36 @@ final class Analysis {
         }
     }
 
+    /** Fields like aaguid / credentialDeviceType / credentialBackedUp are set by page script and therefore client controlled. */
+    private static void clientMetadataChecks(WebAuthnMessage m, Result r) {
+        String why = " These fields are set by page script and are client controlled; the server should derive them from authenticatorData.";
+        if (m.clientAaguid != null && m.aaguid != null) {
+            boolean ok = m.clientAaguid.trim().equalsIgnoreCase(m.aaguid);
+            add(r, K_C_AAGUID, "Client-reported aaguid vs authenticatorData", ok ? "match" : m.clientAaguid + " vs " + m.aaguid,
+                    (ok ? "Matches the AAGUID in the attested credential data." : "Differs from the AAGUID in the attested credential data.") + why,
+                    ok ? Status.OK : Status.MISMATCH, true);
+        }
+        if (m.clientDeviceType != null && m.hasAuthData()) {
+            boolean be = (m.flags & 0x08) != 0;
+            String t = m.clientDeviceType.trim().toLowerCase(Locale.ROOT);
+            Boolean claimMulti = t.contains("multi") ? Boolean.TRUE : t.contains("single") ? Boolean.FALSE : null;
+            if (claimMulti != null) {
+                boolean ok = claimMulti == be;
+                add(r, K_C_DEVTYPE, "Client-reported credentialDeviceType vs BE flag", m.clientDeviceType + " / BE=" + (be ? 1 : 0),
+                        (ok ? "Consistent with the BE flag." : "Inconsistent with the BE flag.") + why, ok ? Status.OK : Status.MISMATCH, true);
+            }
+        }
+        if (m.clientBackedUp != null && m.hasAuthData()) {
+            boolean bs = (m.flags & 0x10) != 0;
+            String t = m.clientBackedUp.trim().toLowerCase(Locale.ROOT);
+            if (t.equals("true") || t.equals("false")) {
+                boolean ok = t.equals("true") == bs;
+                add(r, K_C_BACKUP, "Client-reported credentialBackedUp vs BS flag", m.clientBackedUp + " / BS=" + (bs ? 1 : 0),
+                        (ok ? "Consistent with the BS flag." : "Inconsistent with the BS flag.") + why, ok ? Status.OK : Status.MISMATCH, true);
+            }
+        }
+    }
+
     private static void buildFlags(WebAuthnMessage m, boolean get, WebAuthnContext ctx, Result r) {
         int f = m.flags;
         boolean up = (f & 0x01) != 0, rfu1 = (f & 0x02) != 0, uv = (f & 0x04) != 0, be = (f & 0x08) != 0;
@@ -610,7 +657,11 @@ final class Analysis {
     // ------------------------------------------------------------------ assessment summary
 
     private static void summarySubmission(WebAuthnMessage m, WebAuthnContext ctx, Result r) {
-        switch (m.stage) {
+        if (m.echoedInResponse()) {
+            sum(r, Status.INFO, (m.stage == WebAuthnMessage.Stage.REGISTRATION_SUBMISSION ? "WebAuthn registration" : "WebAuthn assertion")
+                    + " data returned in the server response (" + nz(m.bodyFormat, "body") + "), "
+                    + (m.attFmt != null ? "attestation fmt " + m.attFmt : "clientData.type = " + nz(m.clientType, "?")));
+        } else switch (m.stage) {
             case AUTHENTICATION_SUBMISSION:
                 sum(r, Status.INFO, "WebAuthn assertion detected (clientData.type = " + nz(m.clientType, "?") + ")");
                 break;
@@ -659,6 +710,18 @@ final class Analysis {
 
         Check cred = r.check(K_CREDID);
         if (cred != null && cred.status == Status.MISMATCH) sum(r, Status.MISMATCH, "Credential ID in authenticatorData differs from the id field");
+
+        List<String> metaOk = new ArrayList<>();
+        List<String> metaBad = new ArrayList<>();
+        for (String k : new String[]{K_C_AAGUID, K_C_DEVTYPE, K_C_BACKUP}) {
+            Check c = r.check(k);
+            if (c == null) continue;
+            String name = k.equals(K_C_AAGUID) ? "aaguid" : k.equals(K_C_DEVTYPE) ? "credentialDeviceType" : "credentialBackedUp";
+            if (c.status == Status.OK) metaOk.add(name);
+            else if (c.status == Status.MISMATCH) metaBad.add(name);
+        }
+        if (!metaBad.isEmpty()) sum(r, Status.MISMATCH, "Client-reported " + String.join(", ", metaBad) + " differs from authenticatorData");
+        else if (!metaOk.isEmpty()) sum(r, Status.OK, "Client-reported " + String.join(", ", metaOk) + " matches authenticatorData (fields are client controlled)");
 
         Check src = r.check(K_CHAL_SRC);
         if (src != null) {

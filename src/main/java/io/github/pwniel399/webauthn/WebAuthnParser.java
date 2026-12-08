@@ -30,16 +30,139 @@ final class WebAuthnParser {
 
     // ---------------------------------------------------------------- detection
 
+    static final String FMT_JSON = "JSON";
+    static final String FMT_FORM = "FORM";
+    static final String FMT_HTML = "HTML";
+
+    /**
+     * Cheap body classification without parsing: JSON, form-urlencoded or HTML that carries
+     * WebAuthn fields (for example Microsoft's mysignins registration handoff). Null if neither.
+     */
+    static String detectFormat(byte[] body) {
+        if (body == null || body.length < 10 || body.length > MAX_BODY) return null;
+        int i = 0;
+        while (i < body.length && i < 64) {
+            int c = body[i] & 0xff;
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0xEF || c == 0xBB || c == 0xBF) i++;
+            else break;
+        }
+        if (i >= body.length || i >= 64) return null;
+        int first = body[i] & 0xff;
+        if (first == '{' || first == '[') return FMT_JSON;
+        boolean kw = containsCi(body, "clientdatajson") || containsCi(body, "attestationobject") || containsCi(body, "authenticatordata");
+        if (!kw) return null;
+        if (first == '<') return (containsCi(body, "data-content") || containsCi(body, "<input")) ? FMT_HTML : null;
+        if (Character.isLetterOrDigit(first) || first == '_') {
+            if (containsCi(body, "clientdatajson=") || containsCi(body, "attestationobject=") || containsCi(body, "authenticatordata=")) return FMT_FORM;
+        }
+        return null;
+    }
+
     static boolean looksLikeWebAuthn(byte[] body) {
-        if (body == null || body.length < 10 || body.length > MAX_BODY) return false;
-        String s = new String(body, StandardCharsets.UTF_8).replace("﻿", "").trim();
-        if (s.isEmpty() || (s.charAt(0) != '{' && s.charAt(0) != '[')) return false;
-        String l = s.toLowerCase(Locale.ROOT);
+        String f = detectFormat(body);
+        if (f == null) return false;
+        if (!FMT_JSON.equals(f)) return true;
+        String l = new String(body, StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
         if (l.contains("clientdatajson") || l.contains("authenticatordata") || l.contains("attestationobject")) return true;
         if (l.contains("fidoparams")) return true;
         return l.contains("\"challenge\"")
                 && (l.contains("allowcredentials") || l.contains("pubkeycredparams")
                     || l.contains("\"publickey\"") || l.contains("\"rpid\""));
+    }
+
+    /** ASCII case-insensitive substring search on raw bytes (needle must be lowercase). */
+    static boolean containsCi(byte[] hay, String needle) {
+        int n = needle.length();
+        outer:
+        for (int i = 0; i + n <= hay.length; i++) {
+            for (int j = 0; j < n; j++) {
+                int c = hay[i + j] & 0xff;
+                if (c >= 'A' && c <= 'Z') c += 32;
+                if (c != needle.charAt(j)) continue outer;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static final java.util.regex.Pattern DATA_CONTENT =
+            java.util.regex.Pattern.compile("data-content\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern INPUT_TAG =
+            java.util.regex.Pattern.compile("<input\\b[^>]*>", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    private static final class Extracted {
+        final JsonNode root;
+        final String label;
+        Extracted(JsonNode root, String label) { this.root = root; this.label = label; }
+    }
+
+    private static Extracted extract(byte[] body) throws Exception {
+        String f = detectFormat(body);
+        if (f == null) return null;
+        if (FMT_JSON.equals(f)) return new Extracted(MAPPER.readTree(body), "JSON");
+        String text = new String(body, StandardCharsets.UTF_8);
+        if (FMT_FORM.equals(f)) return new Extracted(formToJson(text), "application/x-www-form-urlencoded");
+        return htmlToJson(text);
+    }
+
+    private static JsonNode formToJson(String text) {
+        ObjectNode o = MAPPER.createObjectNode();
+        for (String pair : text.trim().split("&")) {
+            if (pair.isEmpty()) continue;
+            int eq = pair.indexOf('=');
+            String k = urlDecode(eq < 0 ? pair : pair.substring(0, eq));
+            String v = eq < 0 ? "" : urlDecode(pair.substring(eq + 1));
+            if (!k.isEmpty()) o.put(k, v);
+        }
+        return o;
+    }
+
+    private static Extracted htmlToJson(String html) {
+        java.util.regex.Matcher dc = DATA_CONTENT.matcher(html);
+        while (dc.find()) {
+            String v = htmlUnescape(dc.group(1) != null ? dc.group(1) : dc.group(2)).trim();
+            if (!v.startsWith("{")) continue;
+            String l = v.toLowerCase(Locale.ROOT);
+            if (!l.contains("clientdatajson") && !l.contains("attestationobject") && !l.contains("authenticatordata")) continue;
+            try {
+                JsonNode n = MAPPER.readTree(v);
+                if (n != null && n.isObject()) return new Extracted(n, "HTML data-content attribute");
+            } catch (Exception ignored) {
+                // try next attribute
+            }
+        }
+        ObjectNode o = MAPPER.createObjectNode();
+        java.util.regex.Matcher in = INPUT_TAG.matcher(html);
+        while (in.find()) {
+            String tag = in.group();
+            String name = attr(tag, "name");
+            String value = attr(tag, "value");
+            if (name != null && value != null) o.put(htmlUnescape(name), htmlUnescape(value));
+        }
+        if (ci(o, "clientDataJSON", "attestationObject", "authenticatorData") != null) return new Extracted(o, "HTML form fields");
+        return null;
+    }
+
+    private static String attr(String tag, String name) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\\b" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(tag);
+        if (!m.find()) return null;
+        return m.group(1) != null ? m.group(1) : m.group(2);
+    }
+
+    private static String urlDecode(String s) {
+        try {
+            return java.net.URLDecoder.decode(s, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return s;
+        }
+    }
+
+    static String htmlUnescape(String s) {
+        if (s == null) return null;
+        return s.replace("&quot;", "\"").replace("&#34;", "\"").replace("&#x22;", "\"")
+                .replace("&#39;", "'").replace("&#x27;", "'").replace("&apos;", "'")
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
     }
 
     static String extractJsonBody(String raw) {
@@ -58,10 +181,13 @@ final class WebAuthnParser {
     static WebAuthnMessage parse(byte[] body) {
         if (body == null || body.length == 0 || body.length > MAX_BODY) return null;
         try {
-            JsonNode root = MAPPER.readTree(body);
+            Extracted ex = extract(body);
+            if (ex == null) return null;
+            JsonNode root = ex.root;
             if (root == null || !root.isContainerNode()) return null;
             WebAuthnMessage m = new WebAuthnMessage();
             m.root = root;
+            m.bodyFormat = ex.label;
 
             Hit sub = find(root, null, 0, "clientDataJSON", "authenticatorData", "attestationObject");
             if (sub != null) {
@@ -196,6 +322,27 @@ final class WebAuthnParser {
         m.credentialId = ciText(n, "credentialId", "id", "rawId", "keyHandle");
         if (m.credentialId == null && hit.parent != null && hit.parent.isObject()) {
             m.credentialId = ciText(hit.parent, "credentialId", "id", "rawId", "keyHandle");
+        }
+
+        // client-reported metadata, set by page script next to the WebAuthn response (client controlled)
+        m.clientAaguid = firstText(n, m.root, "aaguid");
+        m.clientDeviceType = firstText(n, m.root, "credentialDeviceType");
+        m.clientBackedUp = firstText(n, m.root, "credentialBackedUp");
+        m.clientTransports = firstText(n, m.root, "transports");
+        m.clientAttachment = firstText(n, m.root, "authenticatorAttachment", "authenticator");
+        m.attestationParseError = firstText(n, m.root, "attestationParseError");
+        String ext = firstText(n, m.root, "clientExtensionResults");
+        if (ext != null) {
+            String t = ext.trim();
+            if (!t.startsWith("{")) {
+                try {
+                    String d = new String(decodeB64Url(t), StandardCharsets.UTF_8);
+                    if (d.trim().startsWith("{")) t = d.trim();
+                } catch (Exception ignored) {
+                    // keep raw
+                }
+            }
+            m.clientExtResults = t;
         }
 
         if ("webauthn.get".equalsIgnoreCase(m.clientType)) m.stage = WebAuthnMessage.Stage.AUTHENTICATION_SUBMISSION;
@@ -342,6 +489,8 @@ final class WebAuthnParser {
                 String lk = k.toLowerCase(Locale.ROOT);
                 if (lk.equals("clientdatajson") && v.isTextual()) {
                     o.put(k, "[hidden] base64url clientDataJSON, " + v.asText().length() + " chars (decoded in Client Data tab)");
+                } else if (lk.equals("attestationobject") && v.isTextual()) {
+                    o.put(k, "[hidden] base64url attestationObject, " + v.asText().length() + " chars (decoded in Authenticator Data and Credential tabs)");
                 } else if ((lk.equals("id") || lk.equals("name")) && "rp".equalsIgnoreCase(parentKey)) {
                     // RP ID and RP name are not sensitive
                 } else if (lk.equals("type") || lk.equals("origin") || lk.equals("toporigin") || lk.equals("rpid")) {
@@ -374,6 +523,12 @@ final class WebAuthnParser {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    private static String firstText(JsonNode a, JsonNode b, String... keys) {
+        String v = ciText(a, keys);
+        if ((v == null || v.isBlank()) && b != null && b != a) v = ciText(b, keys);
+        return v == null || v.isBlank() ? null : v;
+    }
 
     static JsonNode ci(JsonNode obj, String... keys) {
         if (obj == null || !obj.isObject()) return null;

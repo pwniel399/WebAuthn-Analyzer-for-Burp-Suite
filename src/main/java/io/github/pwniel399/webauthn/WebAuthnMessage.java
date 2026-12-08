@@ -27,7 +27,8 @@ final class WebAuthnMessage {
     Integer statusCode;
     boolean fromResponse;
 
-    // JSON
+    // body
+    String bodyFormat;
     JsonNode root;
     JsonNode clientData;
     int clientDataB64Length;
@@ -63,6 +64,15 @@ final class WebAuthnMessage {
     String signature;
     String userHandle;
     String attestationObject;
+
+    // client-reported metadata (set by page script, client controlled)
+    String clientAaguid;
+    String clientDeviceType;
+    String clientBackedUp;
+    String clientTransports;
+    String clientAttachment;
+    String clientExtResults;
+    String attestationParseError;
 
     // options (server -> client)
     String optFormat;
@@ -105,7 +115,16 @@ final class WebAuthnMessage {
         }
     }
 
+    boolean echoedInResponse() {
+        return fromResponse && isSubmission();
+    }
+
     String title() {
+        if (echoedInResponse()) {
+            return stage == Stage.REGISTRATION_SUBMISSION
+                    ? "WebAuthn Registration Data in Response (server \u2192 client)"
+                    : "WebAuthn Assertion Data in Response (server \u2192 client)";
+        }
         switch (stage) {
             case AUTHENTICATION_SUBMISSION: return "WebAuthn Assertion Submission (client → server)";
             case REGISTRATION_SUBMISSION:   return "WebAuthn Registration Submission (client → server)";

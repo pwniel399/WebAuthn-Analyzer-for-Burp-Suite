@@ -29,8 +29,8 @@ public class WebAuthnContextMenu implements ContextMenuItemsProvider {
         WebAuthnMessage fromRequest = null;
         WebAuthnMessage fromResponse = null;
         try {
-            if (rr.request() != null && Messages.jsonBytes(rr.request().body()) != null) fromRequest = Messages.fromRequest(rr);
-            if (fromRequest == null && rr.response() != null && Messages.jsonBytes(rr.response().body()) != null) {
+            if (rr.request() != null && Messages.webauthnBody(rr.request().body()) != null) fromRequest = Messages.fromRequest(rr);
+            if (fromRequest == null && rr.response() != null && Messages.webauthnBody(rr.response().body()) != null) {
                 fromResponse = Messages.fromResponse(rr);
             }
         } catch (Exception ignored) {
@@ -65,8 +65,8 @@ public class WebAuthnContextMenu implements ContextMenuItemsProvider {
         if (selected == null) return null;
         for (HttpRequestResponse rr : selected) {
             if (rr == null) continue;
-            if (rr.request() != null && Messages.jsonBytes(rr.request().body()) != null) return rr;
-            if (rr.response() != null && Messages.jsonBytes(rr.response().body()) != null) return rr;
+            if (rr.request() != null && Messages.webauthnBody(rr.request().body()) != null) return rr;
+            if (rr.response() != null && Messages.webauthnBody(rr.response().body()) != null) return rr;
         }
         return null;
     }

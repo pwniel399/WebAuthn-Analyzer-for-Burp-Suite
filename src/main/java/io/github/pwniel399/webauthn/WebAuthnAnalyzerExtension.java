@@ -15,7 +15,7 @@ public class WebAuthnAnalyzerExtension implements BurpExtension {
         ProxyMarker marker = new ProxyMarker(api);
         api.proxy().registerRequestHandler(marker);
         api.proxy().registerResponseHandler(marker);
-        api.logging().logToOutput("WebAuthn Analyzer 1.6.0 loaded.");
+        api.logging().logToOutput("WebAuthn Analyzer 1.6.1 loaded.");
         api.logging().logToOutput(" - 'WebAuthn' tab appears in request/response editors for decodable messages.");
         api.logging().logToOutput(" - Proxy history highlighting: " + ProxyMarker.LEGEND);
         api.logging().logToOutput(" - Expected RP ID, origin allowlist and correlation are configured in the suite tab.");

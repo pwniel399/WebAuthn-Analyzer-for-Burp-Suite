@@ -11,6 +11,8 @@ When you test passkey or security key logins, the interesting parts of the traff
 ## Features
 
 - **WebAuthn tab** in every request and response editor (Proxy, HTTP history, Repeater, Logger). It only shows up when the body actually contains WebAuthn structures: `clientDataJSON`, `authenticatorData`, `attestationObject`, W3C `publicKey` options or Microsoft `FidoParams`.
+- **JSON, form-urlencoded and HTML bodies.** Some providers do not send JSON. Microsoft's security info registration, for example, posts the credential as a form and returns it inside an HTML `data-content` attribute. Both are decoded.
+- **Client-reported metadata check.** Fields such as `aaguid`, `credentialDeviceType` or `credentialBackedUp` are set by page script and are therefore client controlled. The extension compares them with what authenticatorData actually says.
 - **Proxy history highlighting.** Every message the extension can decode gets a colour and a note, so the whole flow is easy to spot. Your own highlights and notes are kept.
 - **Assessment summary** at the top of the Overview, written so it can go straight into a report.
 - **Sequence diagram** of the flow. The current message is labelled with the real endpoint (IDs in the path shown as `{id}`). Steps seen in HTTP traffic are solid, schematic steps dashed, browser internal steps dotted.
@@ -64,7 +66,7 @@ Requires JDK 21. The Gradle wrapper is included.
 
 On Linux or macOS use `./gradlew clean shadowJar`.
 
-The jar ends up in `build/libs/webauthn-burp-analyzer-1.6.0.jar`.
+The jar ends up in `build/libs/webauthn-burp-analyzer-1.6.1.jar`.
 
 ## Install
 

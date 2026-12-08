@@ -13,6 +13,7 @@ import java.util.regex.Pattern;
 final class Messages {
 
     private static final Pattern REQUEST_LINE = Pattern.compile("^([A-Z]+)\\s+(\\S+)\\s+HTTP/");
+    private static final Pattern STATUS_LINE = Pattern.compile("^HTTP/\\S+\\s+(\\d{3})");
     private static final Pattern HOST_HEADER = Pattern.compile("(?im)^Host:\\s*(\\S+)");
 
     private Messages() {}
@@ -22,22 +23,30 @@ final class Messages {
     }
 
     /**
-     * Cheap pre-filter for the Proxy handler and history scans: returns the body only if it starts
-     * with a JSON container and looks WebAuthn-shaped, without copying large non-JSON bodies.
+     * Cheap pre-filter for the Proxy handler, context menu and history scans. Returns the body if it
+     * is JSON, form-urlencoded or HTML carrying WebAuthn fields; avoids copying obviously unrelated bodies.
      */
-    static byte[] jsonBytes(ByteArray b) {
+    static byte[] webauthnBody(ByteArray b) {
         if (b == null) return null;
         int len = b.length();
         if (len < 10 || len > WebAuthnParser.MAX_BODY) return null;
         int limit = Math.min(len, 64);
+        int first = -1;
         for (int i = 0; i < limit; i++) {
-            byte c = b.getByte(i);
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == (byte) 0xEF || c == (byte) 0xBB || c == (byte) 0xBF) continue;
-            if (c != '{' && c != '[') return null;
-            byte[] all = b.getBytes();
-            return WebAuthnParser.looksLikeWebAuthn(all) ? all : null;
+            int c = b.getByte(i) & 0xff;
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == 0xEF || c == 0xBB || c == 0xBF) continue;
+            first = c;
+            break;
         }
-        return null;
+        if (first < 0) return null;
+        boolean json = first == '{' || first == '[';
+        boolean html = first == '<';
+        boolean form = Character.isLetterOrDigit(first) || first == '_';
+        if (!json && !html && !form) return null;
+        if (html && len > 1_000_000) return null;
+        if (form && len > 262_144) return null;
+        byte[] all = b.getBytes();
+        return WebAuthnParser.looksLikeWebAuthn(all) ? all : null;
     }
 
     static WebAuthnMessage fromRequest(HttpRequestResponse rr) {
@@ -82,6 +91,11 @@ final class Messages {
         if (rl.find()) {
             m.method = rl.group(1);
             m.path = rl.group(2);
+        }
+        Matcher st = STATUS_LINE.matcher(first);
+        if (st.find()) {
+            m.fromResponse = true;
+            m.statusCode = Integer.parseInt(st.group(1));
         }
         Matcher h = HOST_HEADER.matcher(raw);
         if (h.find()) m.host = h.group(1);
